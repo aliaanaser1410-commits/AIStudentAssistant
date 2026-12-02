@@ -1,7 +1,4 @@
 streamlit
 pandas
+numpy
 scikit-learn
-Numpy
-SQLite3
-Padhlib
-Re

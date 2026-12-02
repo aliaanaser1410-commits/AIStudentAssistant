@@ -1,148 +1,127 @@
-import streamlit as st
+import re
+import numpy as np
 import pandas as pd
-import plotly.express as px
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
 
-from database import init_db, save_feedback, load_feedback, set_progress, load_progress
-from recommender import (
-    build_user_profile, recommend_courses, skill_gap,
-    build_career_roadmap, ranking_metrics
-)
+LEVEL_ORDER = {"Beginner": 1, "Intermediate": 2, "Advanced": 3}
 
-st.set_page_config(page_title="Advanced Expert Course Recommender", page_icon="🎓", layout="wide")
-init_db()
+def _tokens(value):
+    if not value:
+        return []
+    return [x.strip().lower() for x in re.split(r"[,;]", str(value)) if x.strip()]
 
-@st.cache_data
-def load_courses():
-    return pd.read_csv("data/courses.csv")
+def prepare_courses(courses):
+    df = courses.copy()
+    for col in ["title", "category", "level", "skills", "description", "prerequisites"]:
+        df[col] = df[col].fillna("").astype(str)
+    df["course_text"] = (
+        df["title"] + " " + df["category"] + " " + df["level"] + " " +
+        df["skills"] + " " + df["description"]
+    )
+    return df
 
-courses = load_courses()
-st.title("🎓 Advanced Expert Course Recommender")
-st.caption("AI-powered learning recommendations, skill-gap analysis, and career roadmaps.")
+def build_user_profile(category, level, goals, known_skills, target_skills, learning_style, career_goal):
+    parts = [category, level, goals, known_skills, target_skills, learning_style, career_goal]
+    return " ".join(str(x) for x in parts if x)
 
-with st.sidebar:
-    st.header("👤 Your learning profile")
-    user_id = st.text_input("Create a username / profile ID", value="student01")
-    category = st.selectbox("Main field", ["Any"] + sorted(courses["category"].unique().tolist()))
-    level = st.selectbox("Current level", ["Beginner", "Intermediate", "Advanced"], index=1)
-    career_goal = st.selectbox("Career goal", ["AI Engineer", "Data Scientist", "Data Analyst", "Backend Developer"])
-    goals = st.text_input("What do you want to learn?", "machine learning, data science")
-    known_skills = st.text_input("Skills you already know (comma separated)", "Python")
-    target_skills = st.text_input("Skills you want to gain (comma separated)",
-                                  "machine learning, statistics, deep learning, deployment")
-    learning_style = st.selectbox("Preferred learning style", ["Practical projects", "Video lessons", "Reading", "Mixed"])
-    weekly_hours = st.slider("Available study hours per week", 1, 30, 6)
-    budget = st.selectbox("Budget", ["Free", "Any"])
-    top_n = st.slider("Number of recommendations", 3, 10, 5)
+def recommend_courses(courses, profile_text, category=None, level=None,
+                      known_skills=None, top_n=10, feedback=None):
+    """Hybrid-ish ranking: content similarity + skill coverage + level fit + feedback signal.
+    Collaborative signal is added only when enough rating data exists.
+    """
+    df = prepare_courses(courses)
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+    matrix = vectorizer.fit_transform(df["course_text"])
+    user_vec = vectorizer.transform([profile_text])
+    content_scores = cosine_similarity(user_vec, matrix).ravel()
 
-profile_text = build_user_profile(category, level, goals, known_skills, target_skills, learning_style, career_goal)
-feedback = load_feedback()
-recs = recommend_courses(courses, profile_text, category, level, known_skills, top_n, feedback)
-gaps = skill_gap(courses, known_skills, target_skills)
-roadmap = build_career_roadmap(courses, career_goal)
+    known = set(_tokens(known_skills or ""))
+    skill_scores = []
+    level_scores = []
+    for _, row in df.iterrows():
+        course_skills = set(_tokens(row["skills"]))
+        # Encourage useful new skills while not treating every known skill as a gap.
+        coverage = len(course_skills - known) / max(1, len(course_skills))
+        skill_scores.append(coverage)
+        if level:
+            diff = abs(LEVEL_ORDER.get(row["level"], 1) - LEVEL_ORDER.get(level, 1))
+            level_scores.append(max(0.0, 1 - 0.45 * diff))
+        else:
+            level_scores.append(0.7)
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
-    "✨ Recommendations", "🧩 Skill Gap", "🗺️ Career Roadmap", "📊 Dashboard", "🔎 Compare Courses"
-])
+    df["content_score"] = content_scores
+    df["skill_score"] = skill_scores
+    df["level_score"] = level_scores
+    df["rating_score"] = df["rating"].fillna(0).astype(float) / 5.0
 
-with tab1:
-    st.subheader("Your best-matching courses")
-    st.info("Scores are ranking estimates based on the sample dataset—not guaranteed measures of course quality.")
-    display = recs.copy()
-    display["match_%"] = (display["final_score"].clip(0, 1) * 100).round(1)
-    for _, row in display.iterrows():
-        with st.container(border=True):
-            left, right = st.columns([4, 1])
-            with left:
-                st.markdown(f"### {row['title']}")
-                st.write(f"**{row['category']} · {row['level']}**")
-                st.write(row["description"])
-                st.caption(f"Skills: {row['skills']}")
-                st.caption(f"{row['duration_hours']} hours · Rating {row['rating']} · {row['language']} · {row['platform']}")
-                st.link_button("Open course source", row["url"])
-            with right:
-                st.metric("Match", f"{row['match_%']}%")
-                rating = st.slider("Your rating", 1, 5, 4, key=f"rate_{row['course_id']}")
-                if st.button("Submit feedback", key=f"fb_{row['course_id']}"):
-                    save_feedback(user_id, row["course_id"], rating)
-                    st.success("Thanks! Your feedback was saved.")
-    st.caption("Tip: use real course data and enough user ratings before treating collaborative recommendations as reliable.")
+    # Lightweight item-based collaborative signal from real user feedback, if available.
+    collaborative = np.zeros(len(df))
+    if feedback is not None and not feedback.empty:
+        means = feedback.groupby("course_id")["rating"].mean()
+        counts = feedback.groupby("course_id")["rating"].count()
+        for i, cid in enumerate(df["course_id"]):
+            if cid in means.index:
+                confidence = min(1.0, counts[cid] / 5.0)
+                collaborative[i] = (means[cid] / 5.0) * confidence
 
-with tab2:
-    st.subheader("Skill gap analysis")
-    st.write("Skills you listed as targets but not as known skills:")
-    if gaps:
-        for item in gaps:
-            st.markdown(f"**{item['skill']}**")
-            if item["suggested_courses"]:
-                st.caption("Suggested courses: " + " · ".join(item["suggested_courses"]))
-            else:
-                st.caption("No matching course in the current dataset.")
-    else:
-        st.success("Your known skills already cover the target skills you entered.")
-    if gaps:
-        gap_df = pd.DataFrame(gaps)
-        st.metric("Skills to develop", len(gaps))
+    df["collaborative_score"] = collaborative
+    df["final_score"] = (
+        0.45 * df["content_score"] +
+        0.25 * df["skill_score"] +
+        0.15 * df["level_score"] +
+        0.10 * df["rating_score"] +
+        0.05 * df["collaborative_score"]
+    )
+    if category and category != "Any":
+        # Keep category as a preference, not a hard filter.
+        df["final_score"] += (df["category"].str.lower() == category.lower()) * 0.12
 
-with tab3:
-    st.subheader(f"Learning roadmap: {career_goal}")
-    total_hours = 0
-    for item in roadmap:
-        total_hours += float(item["duration_hours"])
-        st.markdown(f"**Step {item['step']}: {item['title']}**")
-        st.caption(f"Skills: {item['skills']} · Estimated duration: {item['duration_hours']} hours")
-    weeks = max(1, round(total_hours / max(1, weekly_hours)))
-    st.success(f"Estimated learning time: {total_hours:.0f} hours (about {weeks} weeks at {weekly_hours} hours/week).")
-    st.caption("Roadmap order is a starter template. Validate prerequisites and adjust it with subject experts.")
+    return df.sort_values("final_score", ascending=False).head(top_n).reset_index(drop=True)
 
-with tab4:
-    st.subheader("Learning dashboard")
-    progress = load_progress(user_id)
-    done_ids = set(progress.loc[progress["completed"] == 1, "course_id"]) if not progress.empty else set()
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Courses in catalogue", len(courses))
-    c2.metric("Completed by you", len(done_ids))
-    c3.metric("Feedback entries", len(feedback))
-    st.markdown("### Track course completion")
+def skill_gap(courses, known_skills, target_skills):
+    known = set(_tokens(known_skills))
+    target = set(_tokens(target_skills))
+    missing = sorted(target - known)
+    course_skill_map = {}
     for _, row in courses.iterrows():
-        current = row["course_id"] in done_ids
-        completed = st.checkbox(f"{row['title']}", value=current, key=f"progress_{row['course_id']}")
-        if completed != current:
-            set_progress(user_id, row["course_id"], completed)
-            st.rerun()
-    if not feedback.empty:
-        counts = feedback.groupby("course_id").size().reset_index(name="feedback_count")
-        chart = counts.merge(courses[["course_id", "title"]], on="course_id")
-        st.plotly_chart(px.bar(chart, x="title", y="feedback_count", title="Feedback received by course"),
-                        use_container_width=True)
-    else:
-        st.info("Ratings will appear here after users submit feedback.")
+        for skill in _tokens(row.get("skills", "")):
+            course_skill_map.setdefault(skill, []).append(row["title"])
+    return [{"skill": skill, "suggested_courses": course_skill_map.get(skill, [])[:3]}
+            for skill in missing]
 
-with tab5:
-    st.subheader("Compare courses")
-    options = courses["title"].tolist()
-    chosen = st.multiselect("Choose 2–4 courses", options, default=options[:2], max_selections=4)
-    if len(chosen) >= 2:
-        comparison = courses[courses["title"].isin(chosen)][
-            ["title", "category", "level", "skills", "duration_hours", "rating", "price", "language"]
-        ].set_index("title").T
-        st.dataframe(comparison, use_container_width=True)
+def build_career_roadmap(courses, career_goal):
+    goal = career_goal.lower()
+    paths = {
+        "ai engineer": ["Python Fundamentals", "Statistics for Data Science",
+                        "Data Analysis with Pandas", "Machine Learning Foundations",
+                        "Deep Learning Essentials", "Natural Language Processing",
+                        "Cloud and MLOps Basics", "Applied AI Capstone Projects"],
+        "data scientist": ["Python Fundamentals", "SQL for Data Analysis",
+                           "Statistics for Data Science", "Data Analysis with Pandas",
+                           "Machine Learning Foundations", "Applied AI Capstone Projects"],
+        "data analyst": ["SQL for Data Analysis", "Data Analysis with Pandas",
+                         "Statistics for Data Science", "Power BI Essentials"],
+        "backend developer": ["Python Fundamentals", "Git and GitHub Workflow",
+                              "Advanced Python Programming", "Backend Development with Python"]
+    }
+    selected = next((v for k, v in paths.items() if k in goal), paths["ai engineer"])
+    lookup = courses.set_index("title", drop=False)
+    result = []
+    for index, title in enumerate(selected, start=1):
+        if title in lookup.index:
+            row = lookup.loc[title]
+            result.append({"step": index, "title": title, "skills": row["skills"],
+                           "duration_hours": row["duration_hours"]})
+    return result
 
-st.divider()
-st.subheader("🧪 Recommendation evaluation (demo)")
-st.write("To calculate ranking metrics, mark relevant course IDs based on a reviewed test case.")
-relevant_text = st.text_input("Relevant course IDs, comma separated (example: C007,C008)", "C007,C008")
-relevant_ids = [x.strip() for x in relevant_text.split(",") if x.strip()]
-metrics = ranking_metrics(recs["course_id"].tolist(), relevant_ids, k=5)
-m1, m2, m3 = st.columns(3)
-m1.metric("Precision@5", f"{metrics['Precision@K']:.2f}")
-m2.metric("Recall@5", f"{metrics['Recall@K']:.2f}")
-m3.metric("NDCG@5", f"{metrics['NDCG@K']:.2f}")
-
-with st.expander("About this prototype / limitations"):
-    st.write("""
-    - The included CSV is a small demonstration dataset, not a verified catalogue of real courses.
-    - URLs marked example.com are placeholders; replace them with checked course links.
-    - Collaborative signal uses aggregated course ratings as a basic feedback signal. It is not yet a full user-user or item-item collaborative-filtering model.
-    - The learning-style, weekly-hours, and budget fields are collected for future personalization; budget filtering is not applied because the sample catalogue is free.
-    - For a research-grade project, collect consented interaction data, create train/test splits, compare baselines, and report Precision@K, Recall@K, NDCG@K, and coverage.
-    """)
+def ranking_metrics(recommended_ids, relevant_ids, k=5):
+    relevant = set(relevant_ids)
+    top = list(recommended_ids[:k])
+    hits = [1 if x in relevant else 0 for x in top]
+    precision = sum(hits) / max(1, k)
+    recall = sum(hits) / max(1, len(relevant))
+    dcg = sum(hit / np.log2(i + 2) for i, hit in enumerate(hits))
+    ideal = sum(1 / np.log2(i + 2) for i in range(min(len(relevant), k)))
+    ndcg = dcg / ideal if ideal else 0.0
+    return {"Precision@K": precision, "Recall@K": recall, "NDCG@K": ndcg}

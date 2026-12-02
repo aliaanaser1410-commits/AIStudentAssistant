@@ -1,127 +1,939 @@
-import re
-import numpy as np
+import streamlit as st
 import pandas as pd
+import sqlite3
+import re
+import uuid
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
-LEVEL_ORDER = {"Beginner": 1, "Intermediate": 2, "Advanced": 3}
 
-def _tokens(value):
-    if not value:
-        return []
-    return [x.strip().lower() for x in re.split(r"[,;]", str(value)) if x.strip()]
+# ==========================================
+# PAGE CONFIGURATION
+# ==========================================
 
-def prepare_courses(courses):
-    df = courses.copy()
-    for col in ["title", "category", "level", "skills", "description", "prerequisites"]:
-        df[col] = df[col].fillna("").astype(str)
-    df["course_text"] = (
-        df["title"] + " " + df["category"] + " " + df["level"] + " " +
-        df["skills"] + " " + df["description"]
-    )
-    return df
+st.set_page_config(
+    page_title="Advanced Expert Course Recommender",
+    page_icon="🎓",
+    layout="wide"
+)
 
-def build_user_profile(category, level, goals, known_skills, target_skills, learning_style, career_goal):
-    parts = [category, level, goals, known_skills, target_skills, learning_style, career_goal]
-    return " ".join(str(x) for x in parts if x)
 
-def recommend_courses(courses, profile_text, category=None, level=None,
-                      known_skills=None, top_n=10, feedback=None):
-    """Hybrid-ish ranking: content similarity + skill coverage + level fit + feedback signal.
-    Collaborative signal is added only when enough rating data exists.
-    """
-    df = prepare_courses(courses)
-    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
-    matrix = vectorizer.fit_transform(df["course_text"])
-    user_vec = vectorizer.transform([profile_text])
-    content_scores = cosine_similarity(user_vec, matrix).ravel()
+# ==========================================
+# CUSTOM DESIGN
+# ==========================================
 
-    known = set(_tokens(known_skills or ""))
-    skill_scores = []
-    level_scores = []
-    for _, row in df.iterrows():
-        course_skills = set(_tokens(row["skills"]))
-        # Encourage useful new skills while not treating every known skill as a gap.
-        coverage = len(course_skills - known) / max(1, len(course_skills))
-        skill_scores.append(coverage)
-        if level:
-            diff = abs(LEVEL_ORDER.get(row["level"], 1) - LEVEL_ORDER.get(level, 1))
-            level_scores.append(max(0.0, 1 - 0.45 * diff))
-        else:
-            level_scores.append(0.7)
+st.markdown("""
+<style>
 
-    df["content_score"] = content_scores
-    df["skill_score"] = skill_scores
-    df["level_score"] = level_scores
-    df["rating_score"] = df["rating"].fillna(0).astype(float) / 5.0
+.stApp {
+    background-color: #10131c;
+    color: white;
+}
 
-    # Lightweight item-based collaborative signal from real user feedback, if available.
-    collaborative = np.zeros(len(df))
-    if feedback is not None and not feedback.empty:
-        means = feedback.groupby("course_id")["rating"].mean()
-        counts = feedback.groupby("course_id")["rating"].count()
-        for i, cid in enumerate(df["course_id"]):
-            if cid in means.index:
-                confidence = min(1.0, counts[cid] / 5.0)
-                collaborative[i] = (means[cid] / 5.0) * confidence
+h1, h2, h3 {
+    color: #62d6c5;
+}
 
-    df["collaborative_score"] = collaborative
-    df["final_score"] = (
-        0.45 * df["content_score"] +
-        0.25 * df["skill_score"] +
-        0.15 * df["level_score"] +
-        0.10 * df["rating_score"] +
-        0.05 * df["collaborative_score"]
-    )
-    if category and category != "Any":
-        # Keep category as a preference, not a hard filter.
-        df["final_score"] += (df["category"].str.lower() == category.lower()) * 0.12
+.stButton button {
+    background-color: #168f82;
+    color: white;
+    border-radius: 10px;
+    border: none;
+    padding: 10px 20px;
+}
 
-    return df.sort_values("final_score", ascending=False).head(top_n).reset_index(drop=True)
+.stButton button:hover {
+    background-color: #20b5a4;
+    color: white;
+}
 
-def skill_gap(courses, known_skills, target_skills):
-    known = set(_tokens(known_skills))
-    target = set(_tokens(target_skills))
-    missing = sorted(target - known)
-    course_skill_map = {}
-    for _, row in courses.iterrows():
-        for skill in _tokens(row.get("skills", "")):
-            course_skill_map.setdefault(skill, []).append(row["title"])
-    return [{"skill": skill, "suggested_courses": course_skill_map.get(skill, [])[:3]}
-            for skill in missing]
+[data-testid="stMetric"] {
+    background-color: #202633;
+    padding: 15px;
+    border-radius: 12px;
+}
 
-def build_career_roadmap(courses, career_goal):
-    goal = career_goal.lower()
-    paths = {
-        "ai engineer": ["Python Fundamentals", "Statistics for Data Science",
-                        "Data Analysis with Pandas", "Machine Learning Foundations",
-                        "Deep Learning Essentials", "Natural Language Processing",
-                        "Cloud and MLOps Basics", "Applied AI Capstone Projects"],
-        "data scientist": ["Python Fundamentals", "SQL for Data Analysis",
-                           "Statistics for Data Science", "Data Analysis with Pandas",
-                           "Machine Learning Foundations", "Applied AI Capstone Projects"],
-        "data analyst": ["SQL for Data Analysis", "Data Analysis with Pandas",
-                         "Statistics for Data Science", "Power BI Essentials"],
-        "backend developer": ["Python Fundamentals", "Git and GitHub Workflow",
-                              "Advanced Python Programming", "Backend Development with Python"]
-    }
-    selected = next((v for k, v in paths.items() if k in goal), paths["ai engineer"])
-    lookup = courses.set_index("title", drop=False)
-    result = []
-    for index, title in enumerate(selected, start=1):
-        if title in lookup.index:
-            row = lookup.loc[title]
-            result.append({"step": index, "title": title, "skills": row["skills"],
-                           "duration_hours": row["duration_hours"]})
+</style>
+""", unsafe_allow_html=True)
+
+
+# ==========================================
+# DATABASE
+# ==========================================
+
+DB_NAME = "courses_database.db"
+
+
+def get_connection():
+    return sqlite3.connect(DB_NAME, timeout=30)
+
+
+def init_db():
+
+    with get_connection() as conn:
+
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS ratings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT,
+            course_name TEXT,
+            rating INTEGER
+        )
+        """)
+
+        conn.execute("""
+        CREATE TABLE IF NOT EXISTS favorites (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id TEXT,
+            course_name TEXT,
+            UNIQUE(user_id, course_name)
+        )
+        """)
+
+
+def save_rating(user_id, course_name, rating):
+
+    with get_connection() as conn:
+
+        conn.execute("""
+        INSERT INTO ratings (user_id, course_name, rating)
+        VALUES (?, ?, ?)
+        """, (user_id, course_name, rating))
+
+
+def save_favorite(user_id, course_name):
+
+    with get_connection() as conn:
+
+        conn.execute("""
+        INSERT OR IGNORE INTO favorites
+        (user_id, course_name)
+        VALUES (?, ?)
+        """, (user_id, course_name))
+
+
+def get_favorites(user_id):
+
+    with get_connection() as conn:
+
+        result = pd.read_sql_query(
+            "SELECT course_name FROM favorites WHERE user_id = ?",
+            conn,
+            params=(user_id,)
+        )
+
     return result
 
-def ranking_metrics(recommended_ids, relevant_ids, k=5):
-    relevant = set(relevant_ids)
-    top = list(recommended_ids[:k])
-    hits = [1 if x in relevant else 0 for x in top]
-    precision = sum(hits) / max(1, k)
-    recall = sum(hits) / max(1, len(relevant))
-    dcg = sum(hit / np.log2(i + 2) for i, hit in enumerate(hits))
-    ideal = sum(1 / np.log2(i + 2) for i in range(min(len(relevant), k)))
-    ndcg = dcg / ideal if ideal else 0.0
-    return {"Precision@K": precision, "Recall@K": recall, "NDCG@K": ndcg}
+
+def get_ratings(user_id):
+
+    with get_connection() as conn:
+
+        result = pd.read_sql_query(
+            "SELECT course_name, rating FROM ratings WHERE user_id = ?",
+            conn,
+            params=(user_id,)
+        )
+
+    return result
+
+
+init_db()
+
+
+# ==========================================
+# USER SESSION
+# ==========================================
+
+if "user_id" not in st.session_state:
+    st.session_state.user_id = str(uuid.uuid4())
+
+
+# ==========================================
+# COURSES DATASET
+# ==========================================
+
+courses = [
+
+    {
+        "title": "Python for Beginners",
+        "category": "Programming",
+        "level": "Beginner",
+        "skills": ["Python", "Variables", "Functions"],
+        "description": "Learn Python programming from zero.",
+        "duration": "6 Weeks",
+        "platform": "Coursera",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Advanced Python Programming",
+        "category": "Programming",
+        "level": "Advanced",
+        "skills": ["Python", "OOP", "Decorators", "Algorithms"],
+        "description": "Advanced Python concepts and efficient coding.",
+        "duration": "8 Weeks",
+        "platform": "Udemy",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Data Analysis with Python",
+        "category": "Data Science",
+        "level": "Intermediate",
+        "skills": ["Python", "Pandas", "NumPy", "Data Analysis"],
+        "description": "Analyze and visualize data using Python.",
+        "duration": "7 Weeks",
+        "platform": "Coursera",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Machine Learning Fundamentals",
+        "category": "Artificial Intelligence",
+        "level": "Intermediate",
+        "skills": ["Python", "Machine Learning", "Statistics"],
+        "description": "Learn machine learning algorithms and models.",
+        "duration": "10 Weeks",
+        "platform": "Coursera",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Deep Learning Specialization",
+        "category": "Artificial Intelligence",
+        "level": "Advanced",
+        "skills": ["Python", "Deep Learning", "Neural Networks"],
+        "description": "Understand neural networks and deep learning.",
+        "duration": "12 Weeks",
+        "platform": "Coursera",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Natural Language Processing",
+        "category": "Artificial Intelligence",
+        "level": "Advanced",
+        "skills": ["Python", "NLP", "Machine Learning"],
+        "description": "Build intelligent language processing systems.",
+        "duration": "9 Weeks",
+        "platform": "Udemy",
+        "rating": 4.7
+    },
+
+    {
+        "title": "SQL Database Masterclass",
+        "category": "Data Science",
+        "level": "Beginner",
+        "skills": ["SQL", "Databases", "Data Analysis"],
+        "description": "Learn SQL and database management.",
+        "duration": "5 Weeks",
+        "platform": "Udemy",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Data Science Professional",
+        "category": "Data Science",
+        "level": "Advanced",
+        "skills": ["Python", "Statistics", "Pandas", "Machine Learning"],
+        "description": "Professional data science and predictive analytics.",
+        "duration": "14 Weeks",
+        "platform": "Coursera",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Web Development with HTML CSS",
+        "category": "Web Development",
+        "level": "Beginner",
+        "skills": ["HTML", "CSS", "JavaScript"],
+        "description": "Build responsive websites from scratch.",
+        "duration": "6 Weeks",
+        "platform": "Udemy",
+        "rating": 4.7
+    },
+
+    {
+        "title": "Full Stack Development",
+        "category": "Web Development",
+        "level": "Advanced",
+        "skills": ["HTML", "CSS", "JavaScript", "Python", "SQL"],
+        "description": "Develop complete frontend and backend applications.",
+        "duration": "16 Weeks",
+        "platform": "Coursera",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Cybersecurity Fundamentals",
+        "category": "Cybersecurity",
+        "level": "Beginner",
+        "skills": ["Networking", "Security", "Linux"],
+        "description": "Learn the basics of cybersecurity.",
+        "duration": "8 Weeks",
+        "platform": "Coursera",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Advanced Cybersecurity",
+        "category": "Cybersecurity",
+        "level": "Advanced",
+        "skills": ["Networking", "Linux", "Security", "Cryptography"],
+        "description": "Advanced security concepts and defense.",
+        "duration": "12 Weeks",
+        "platform": "Udemy",
+        "rating": 4.9
+    },
+
+    {
+        "title": "Statistics for Data Science",
+        "category": "Data Science",
+        "level": "Intermediate",
+        "skills": ["Statistics", "Probability", "Data Analysis"],
+        "description": "Learn statistical methods for data science.",
+        "duration": "7 Weeks",
+        "platform": "Coursera",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Computer Vision",
+        "category": "Artificial Intelligence",
+        "level": "Advanced",
+        "skills": ["Python", "Deep Learning", "Computer Vision"],
+        "description": "Build computer vision applications.",
+        "duration": "10 Weeks",
+        "platform": "Udemy",
+        "rating": 4.8
+    },
+
+    {
+        "title": "Data Visualization",
+        "category": "Data Science",
+        "level": "Intermediate",
+        "skills": ["Python", "Pandas", "Visualization"],
+        "description": "Create meaningful data visualizations.",
+        "duration": "5 Weeks",
+        "platform": "Coursera",
+        "rating": 4.7
+    },
+
+    {
+        "title": "Java Programming",
+        "category": "Programming",
+        "level": "Beginner",
+        "skills": ["Java", "OOP", "Algorithms"],
+        "description": "Learn object oriented programming using Java.",
+        "duration": "8 Weeks",
+        "platform": "Udemy",
+        "rating": 4.8
+    }
+
+]
+
+df = pd.DataFrame(courses)
+
+
+# ==========================================
+# MACHINE LEARNING RECOMMENDER
+# ==========================================
+
+def recommend_courses(
+    user_skills,
+    category,
+    level,
+    learning_style
+):
+
+    data = df.copy()
+
+    user_text = " ".join(user_skills)
+
+    if category != "All":
+        data = data[data["category"] == category]
+
+    if data.empty:
+        return data
+
+    documents = (
+        data["title"] + " " +
+        data["category"] + " " +
+        data["description"] + " " +
+        data["skills"].apply(lambda x: " ".join(x))
+    ).tolist()
+
+    documents.append(user_text)
+
+    vectorizer = TfidfVectorizer(
+        ngram_range=(1, 2),
+        max_features=3000
+    )
+
+    matrix = vectorizer.fit_transform(documents)
+
+    user_vector = matrix[-1]
+
+    course_vectors = matrix[:-1]
+
+    similarities = cosine_similarity(
+        user_vector,
+        course_vectors
+    )[0]
+
+    scores = []
+
+    for index, row in data.reset_index(drop=True).iterrows():
+
+        score = similarities[index] * 60
+
+        if row["level"] == level:
+            score += 15
+
+        overlap = len(
+            set(user_skills) & set(row["skills"])
+        )
+
+        if user_skills:
+            score += min(
+                15,
+                overlap / len(user_skills) * 15
+            )
+
+        if learning_style == "Practical":
+            if "Python" in row["skills"]:
+                score += 10
+
+        elif learning_style == "Theoretical":
+            if row["category"] in [
+                "Artificial Intelligence",
+                "Data Science"
+            ]:
+                score += 10
+
+        score += row["rating"] / 5 * 10
+
+        scores.append(min(score, 100))
+
+    data = data.reset_index(drop=True)
+
+    data["match_score"] = scores
+
+    return data.sort_values(
+        by="match_score",
+        ascending=False
+    )
+
+
+# ==========================================
+# SKILL GAP ANALYSIS
+# ==========================================
+
+def skill_gap_analysis(user_skills, target_category):
+
+    target_courses = df[
+        df["category"] == target_category
+    ]
+
+    required_skills = set()
+
+    for skills in target_courses["skills"]:
+        required_skills.update(skills)
+
+    current_skills = set(user_skills)
+
+    missing_skills = (
+        required_skills - current_skills
+    )
+
+    available_skills = (
+        required_skills & current_skills
+    )
+
+    return available_skills, missing_skills
+
+
+# ==========================================
+# LEARNING ROADMAP
+# ==========================================
+
+def generate_roadmap(missing_skills):
+
+    roadmap = []
+
+    for index, skill in enumerate(
+        sorted(missing_skills), start=1
+    ):
+
+        roadmap.append({
+            "Step": index,
+            "Skill": skill,
+            "Status": "Not Started"
+        })
+
+    return pd.DataFrame(roadmap)
+
+
+# ==========================================
+# HEADER
+# ==========================================
+
+st.title("🎓 Advanced Expert Course Recommender")
+
+st.markdown("""
+### AI-Powered Personalized Learning Assistant
+
+Discover the best courses, analyze your skills,
+and build your personalized learning journey.
+""")
+
+st.divider()
+
+
+# ==========================================
+# SIDEBAR
+# ==========================================
+
+st.sidebar.title("👤 Your Learning Profile")
+
+user_name = st.sidebar.text_input(
+    "Your Name",
+    value="Student"
+)
+
+category = st.sidebar.selectbox(
+    "Specialization",
+    [
+        "All",
+        "Programming",
+        "Data Science",
+        "Artificial Intelligence",
+        "Web Development",
+        "Cybersecurity"
+    ]
+)
+
+level = st.sidebar.selectbox(
+    "Your Current Level",
+    [
+        "Beginner",
+        "Intermediate",
+        "Advanced"
+    ]
+)
+
+learning_style = st.sidebar.selectbox(
+    "Learning Style",
+    [
+        "Practical",
+        "Theoretical"
+    ]
+)
+
+all_skills = sorted(
+    set(
+        skill
+        for skills in df["skills"]
+        for skill in skills
+    )
+)
+
+user_skills = st.sidebar.multiselect(
+    "Select Your Current Skills",
+    all_skills
+)
+
+
+# ==========================================
+# MAIN TABS
+# ==========================================
+
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "🏠 Home",
+    "🤖 AI Recommendations",
+    "📊 Skill Analysis",
+    "🗺️ Learning Roadmap",
+    "⭐ My Dashboard"
+])
+
+
+# ==========================================
+# TAB 1 - HOME
+# ==========================================
+
+with tab1:
+
+    st.header("Welcome, " + user_name + "! 👋")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Available Courses",
+            len(df)
+        )
+
+    with col2:
+        st.metric(
+            "Learning Fields",
+            df["category"].nunique()
+        )
+
+    with col3:
+        st.metric(
+            "Your Skills",
+            len(user_skills)
+        )
+
+    st.divider()
+
+    st.subheader("About Our System")
+
+    st.write("""
+    Our intelligent recommendation system helps students
+    discover the most suitable educational courses.
+
+    The system uses Machine Learning and Natural Language
+    Processing techniques to analyze course descriptions
+    and match them with student interests and skills.
+    """)
+
+    st.subheader("System Features")
+
+    features = [
+        "🤖 Machine Learning Recommendations",
+        "📊 Skill Gap Analysis",
+        "🗺️ Personalized Learning Roadmap",
+        "⭐ Course Ratings",
+        "💾 Favorite Courses",
+        "📈 Learning Dashboard"
+    ]
+
+    for feature in features:
+        st.write("✔️ " + feature)
+
+
+# ==========================================
+# TAB 2 - RECOMMENDATIONS
+# ==========================================
+
+with tab2:
+
+    st.header("🤖 AI Course Recommendations")
+
+    st.write(
+        "Get personalized recommendations based on your skills."
+    )
+
+    if st.button("🚀 Generate Recommendations"):
+
+        if not user_skills:
+            st.warning(
+                "Please select at least one skill from the sidebar."
+            )
+
+        else:
+
+            results = recommend_courses(
+                user_skills,
+                category,
+                level,
+                learning_style
+            )
+
+            st.session_state.recommendations = results
+
+    if "recommendations" in st.session_state:
+
+        results = st.session_state.recommendations
+
+        if not results.empty:
+
+            st.success(
+                f"Found {len(results)} recommended courses!"
+            )
+
+            for _, course in results.head(10).iterrows():
+
+                with st.container(border=True):
+
+                    st.subheader(
+                        "🎓 " + course["title"]
+                    )
+
+                    col1, col2 = st.columns(2)
+
+                    with col1:
+
+                        st.write(
+                            "**Category:** " + course["category"]
+                        )
+
+                        st.write(
+                            "**Level:** " + course["level"]
+                        )
+
+                        st.write(
+                            "**Duration:** " + course["duration"]
+                        )
+
+                    with col2:
+
+                        st.write(
+                            "**Platform:** " + course["platform"]
+                        )
+
+                        st.write(
+                            "**Rating:** ⭐ " + str(course["rating"])
+                        )
+
+                        st.write(
+                            "**AI Match:** " +
+                            str(round(course["match_score"], 1)) + "%"
+                        )
+
+                    st.write(
+                        "**Skills:** " +
+                        ", ".join(course["skills"])
+                    )
+
+                    st.write(course["description"])
+
+                    if st.button(
+                        "⭐ Save Course",
+                        key="save_" + course["title"]
+                    ):
+
+                        save_favorite(
+                            st.session_state.user_id,
+                            course["title"]
+                        )
+
+                        st.success("Course saved successfully!")
+
+                    rating = st.selectbox(
+                        "Rate this course",
+                        [1, 2, 3, 4, 5],
+                        key="rating_" + course["title"]
+                    )
+
+                    if st.button(
+                        "Submit Rating",
+                        key="submit_" + course["title"]
+                    ):
+
+                        save_rating(
+                            st.session_state.user_id,
+                            course["title"],
+                            rating
+                        )
+
+                        st.success("Thank you for your feedback!")
+
+        else:
+
+            st.info("No matching courses found.")
+
+
+# ==========================================
+# TAB 3 - SKILL ANALYSIS
+# ==========================================
+
+with tab3:
+
+    st.header("📊 Skill Gap Analysis")
+
+    target_category = st.selectbox(
+        "Choose your target career field",
+        [
+            "Programming",
+            "Data Science",
+            "Artificial Intelligence",
+            "Web Development",
+            "Cybersecurity"
+        ]
+    )
+
+    if st.button("🔍 Analyze My Skills"):
+
+        available, missing = skill_gap_analysis(
+            user_skills,
+            target_category
+        )
+
+        st.subheader("Your Current Skills")
+
+        if available:
+            st.success(", ".join(sorted(available)))
+        else:
+            st.info("No matching skills found yet.")
+
+        st.subheader("Skills You Need to Learn")
+
+        if missing:
+            st.warning(", ".join(sorted(missing)))
+        else:
+            st.success(
+                "You have all the skills listed in our dataset for this field!"
+            )
+
+        total = len(available) + len(missing)
+
+        if total > 0:
+
+            percentage = (
+                len(available) / total
+            ) * 100
+
+            st.metric(
+                "Skill Coverage",
+                f"{percentage:.1f}%"
+            )
+
+            st.progress(percentage / 100)
+
+
+# ==========================================
+# TAB 4 - ROADMAP
+# ==========================================
+
+with tab4:
+
+    st.header("🗺️ Personalized Learning Roadmap")
+
+    roadmap_category = st.selectbox(
+        "Select Your Career Goal",
+        [
+            "Programming",
+            "Data Science",
+            "Artificial Intelligence",
+            "Web Development",
+            "Cybersecurity"
+        ]
+    )
+
+    if st.button("Generate My Roadmap"):
+
+        available, missing = skill_gap_analysis(
+            user_skills,
+            roadmap_category
+        )
+
+        roadmap = generate_roadmap(missing)
+
+        st.session_state.roadmap = roadmap
+
+    if "roadmap" in st.session_state:
+
+        roadmap = st.session_state.roadmap
+
+        if not roadmap.empty:
+
+            st.success("Your learning roadmap is ready!")
+
+            st.dataframe(
+                roadmap,
+                use_container_width=True,
+                hide_index=True
+            )
+
+        else:
+
+            st.success(
+                "Great! No missing skills were identified in our dataset."
+            )
+
+
+# ==========================================
+# TAB 5 - DASHBOARD
+# ===================================
+with tab5:
+
+    st.header("⭐ My Learning Dashboard")
+
+    favorites = get_favorites(
+        st.session_state.user_id
+    )
+
+    ratings = get_ratings(
+        st.session_state.user_id
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Saved Courses",
+        len(favorites)
+    )
+
+    col2.metric(
+        "Total Ratings",
+        len(ratings)
+    )
+
+    if len(ratings) > 0:
+
+        average_rating = ratings["rating"].mean()
+
+    else:
+
+        average_rating = 0
+
+    col3.metric(
+        "Average Rating",
+        f"{average_rating:.1f}/5"
+    )
+
+    st.divider()
+
+    st.subheader("My Favorite Courses")
+
+    if not favorites.empty:
+
+        st.dataframe(
+            favorites,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    else:
+
+        st.info("You haven't saved any courses yet.")
+
+    st.subheader("My Course Ratings")
+
+    if not ratings.empty:
+
+        st.dataframe(
+            ratings,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.bar_chart(
+            ratings.set_index("course_name")["rating"]
+        )
+
+    else:
+
+        st.info("No ratings available yet.")
+
+
+# ==========================================
+# FOOTER
+# ==========================================
+
+st.divider()
+
+st.markdown("""
+<div style="text-align:center">
+
+<h4>🎓 Advanced Expert Course Recommender</h4>
+
+<p>Powered by Python, Machine Learning and Streamlit</p>
+
+<p>Personalized Learning • Smart Recommendations • Skill Analysis</p>
+
+</div>
+""", unsafe_allow_html=True)

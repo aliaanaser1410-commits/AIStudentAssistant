@@ -730,4 +730,479 @@ def _seed_courses(cursor: sqlite3.Cursor) -> None:
             "NoSQL Databases & Vector Storage for AI Systems",
             "SQL and Databases",
             "Advanced",
-            "Compare document stores (MongoDB), key-value caches (Redis), and vector databases (pgvector/FAISS) for AI retrieval
+            "Compare document stores (MongoDB), key-value caches (Redis), and vector databases (pgvector/FAISS) for AI retrieval.",
+            "SQL, Python",
+            "NoSQL, MongoDB, Redis, Vector Databases, Embeddings Storage",
+            24,
+            "English",
+            "Project-Based & Hands-On",
+            "AI Engineer, Data Engineer, Backend Developer",
+            "https://www.mongodb.com/docs/",
+        ),
+        (
+            "Data Warehousing & Modern ELT with dbt and Dimensional Modeling",
+            "SQL and Databases",
+            "Advanced",
+            "Implement Kimball star schemas, slowly changing dimensions, modular SQL transformations, and automated data tests.",
+            "SQL, Python, Git",
+            "Data Warehousing, Dimensional Modeling, ELT, dbt, Data Engineering",
+            28,
+            "English",
+            "Project-Based & Hands-On",
+            "Data Engineer, Analytics Engineer, BI Architect",
+            "https://docs.getdbt.com/docs/introduction",
+        ),
+        # --- Software Engineering (5) ---
+        (
+            "Data Structures & Algorithms Masterclass",
+            "Software Engineering",
+            "Intermediate",
+            "Master arrays, linked lists, trees, graphs, hash maps, dynamic programming, and Big-O complexity analysis.",
+            "Python or Java or C++",
+            "Algorithms, Data Structures, Big-O Complexity, Dynamic Programming, Graph Theory",
+            45,
+            "English",
+            "Project-Based & Hands-On",
+            "Software Engineer, Backend Developer, Machine Learning Engineer",
+            "https://www.geeksforgeeks.org/data-structures/",
+        ),
+        (
+            "Git, GitHub & Collaborative Software Engineering Workflows",
+            "Software Engineering",
+            "Beginner",
+            "Master branching strategies, pull requests, rebasing, conflict resolution, and open-source collaboration standards.",
+            "Basic Command Line",
+            "Git, GitHub, Version Control, Code Review, Collaboration",
+            12,
+            "English",
+            "Video & Interactive Labs",
+            "Software Engineer, Data Scientist, Web Developer, MLOps Engineer",
+            "https://git-scm.com/book/en/v2",
+        ),
+        (
+            "System Design & Distributed Microservices Architecture",
+            "Software Engineering",
+            "Expert",
+            "Architect fault-tolerant distributed systems using load balancers, message queues, caching, sharding, and CAP theorem.",
+            "Backend Development, Databases, Networking",
+            "System Design, Microservices, Distributed Systems, Scalability, Caching",
+            36,
+            "English",
+            "Reading & Documentation",
+            "Senior Software Engineer, Solutions Architect, Backend Developer",
+            "https://github.com/donnemartin/system-design-primer",
+        ),
+        (
+            "Docker, Containers & Kubernetes Orchestration",
+            "Software Engineering",
+            "Advanced",
+            "Build multi-stage Docker images, compose multi-service stacks, and deploy resilient workloads on Kubernetes clusters.",
+            "Linux Basics, Git",
+            "Docker, Kubernetes, Containers, DevOps, Cloud Deployment",
+            30,
+            "English",
+            "Project-Based & Hands-On",
+            "DevOps Engineer, MLOps Engineer, Backend Developer, Software Engineer",
+            "https://docs.docker.com/get-started/",
+        ),
+        (
+            "هندسة البرمجيات وتصميم الأنظمة (Software Engineering Principles in Arabic)",
+            "Software Engineering",
+            "Intermediate",
+            "دراسة دورة حياة تطوير البرمجيات، هندسة المتطلبات، أنماط التصميم، وضمان الجودة واختبار البرمجيات.",
+            "Basic Programming",
+            "Software Engineering, SDLC, Software Testing, UML, Requirements Engineering",
+            24,
+            "Arabic",
+            "Reading & Documentation",
+            "Software Engineer, Systems Analyst",
+            "https://academy.hsoub.com/",
+        ),
+        # --- Cybersecurity (4) ---
+        (
+            "Cybersecurity Fundamentals & Network Defense",
+            "Cybersecurity",
+            "Beginner",
+            "Understand the CIA triad, TCP/IP networking, firewalls, VPNs, cryptography basics, and threat landscape fundamentals.",
+            "Basic Computer Networking",
+            "Cybersecurity, Network Security, Cryptography, Firewalls, Risk Assessment",
+            25,
+            "English",
+            "Video & Interactive Labs",
+            "Cybersecurity Analyst, Network Engineer, Security Engineer",
+            "https://www.cybrary.it/",
+        ),
+        (
+            "Web Application Security & OWASP Top 10",
+            "Cybersecurity",
+            "Intermediate",
+            "Identify, exploit in sandbox labs, and remediate SQL injection, XSS, CSRF, SSRF, and broken authentication flaws.",
+            "HTML5, JavaScript, HTTP Basics",
+            "OWASP Top 10, Web Security, Penetration Testing, Secure Coding, Vulnerability Assessment",
+            28,
+            "English",
+            "Project-Based & Hands-On",
+            "Application Security Engineer, Penetration Tester, Full-Stack Developer",
+            "https://portswigger.net/web-security",
+        ),
+        (
+            "Python for Cybersecurity Automation & Threat Analysis",
+            "Cybersecurity",
+            "Intermediate",
+            "Automate log parsing, packet sniffing, port scanning, and threat intelligence enrichment using Python scripts.",
+            "Python, Networking Basics",
+            "Python, Security Automation, Packet Analysis, Log Forensics, Scripting",
+            22,
+            "English",
+            "Project-Based & Hands-On",
+            "Cybersecurity Analyst, SOC Engineer, Security Automation Engineer",
+            "https://owasp.org/",
+        ),
+        (
+            "AI Security & Adversarial Machine Learning Defense",
+            "Cybersecurity",
+            "Expert",
+            "Protect ML/LLM systems against prompt injection, data poisoning, model inversion, and adversarial evasion attacks.",
+            "Machine Learning, Python, Cybersecurity Basics",
+            "AI Security, Adversarial ML, Prompt Injection Defense, Model Hardening",
+            26,
+            "English",
+            "Reading & Documentation",
+            "AI Security Engineer, Machine Learning Engineer, Security Architect",
+            "https://genai.owasp.org/",
+        ),
+    ]
+
+    cursor.executemany(
+        """
+        INSERT OR IGNORE INTO courses (
+            title, category, difficulty, description, required_skills,
+            skills_taught, duration_hours, language, learning_style,
+            career_tags, url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        sample_courses,
+    )
+
+
+# ---------------------------------------------------------------------------
+# CRUD Operations for Students, Courses, Recommendations, Favorites & History
+# ---------------------------------------------------------------------------
+
+
+def get_all_courses() -> List[Dict[str, Any]]:
+    """Return all courses from the SQLite database as a list of dictionaries."""
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT * FROM courses ORDER BY category, difficulty, title;").fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def get_latest_student() -> Optional[Dict[str, Any]]:
+    """Retrieve the most recently updated student profile."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT * FROM students ORDER BY updated_at DESC, student_id DESC LIMIT 1;"
+        ).fetchone()
+        return dict(row) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def save_student_profile(
+    name: str,
+    academic_field: str,
+    skill_level: str,
+    programming_skills: str,
+    learning_style: str,
+    career_goal: str,
+    weekly_hours: int,
+    preferred_language: str,
+) -> int:
+    """Insert or update a student profile and log the action in learning history."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        existing = cursor.execute(
+            "SELECT student_id FROM students WHERE LOWER(TRIM(name)) = LOWER(TRIM(?));",
+            (name,),
+        ).fetchone()
+
+        if existing:
+            student_id = int(existing["student_id"])
+            cursor.execute(
+                """
+                UPDATE students
+                SET academic_field = ?,
+                    skill_level = ?,
+                    programming_skills = ?,
+                    learning_style = ?,
+                    career_goal = ?,
+                    weekly_hours = ?,
+                    preferred_language = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE student_id = ?;
+                """,
+                (
+                    academic_field,
+                    skill_level,
+                    programming_skills,
+                    learning_style,
+                    career_goal,
+                    int(weekly_hours),
+                    preferred_language,
+                    student_id,
+                ),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO students (
+                    name, academic_field, skill_level, programming_skills,
+                    learning_style, career_goal, weekly_hours, preferred_language
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    name.strip() or "Student",
+                    academic_field,
+                    skill_level,
+                    programming_skills,
+                    learning_style,
+                    career_goal,
+                    int(weekly_hours),
+                    preferred_language,
+                ),
+            )
+            student_id = int(cursor.lastrowid)
+
+        cursor.execute(
+            """
+            INSERT INTO learning_history (student_id, course_id, action_type, details, status, progress_pct)
+            VALUES (?, NULL, 'Profile Updated', ?, 'Completed', 100);
+            """,
+            (
+                student_id,
+                f"Updated profile for career goal: {career_goal} ({skill_level}, {weekly_hours} hrs/wk)",
+            ),
+        )
+        conn.commit()
+        return student_id
+    except sqlite3.Error as exc:
+        conn.rollback()
+        raise RuntimeError(f"Failed to save student profile: {exc}") from exc
+    finally:
+        conn.close()
+
+
+def save_recommendations(student_id: int, recs: List[Dict[str, Any]]) -> None:
+    """Persist generated recommendations for a student and record an activity entry."""
+    if not recs:
+        return
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM recommendations WHERE student_id = ?;", (student_id,))
+        for rec in recs:
+            cursor.execute(
+                """
+                INSERT INTO recommendations (student_id, course_id, match_score, explanation)
+                VALUES (?, ?, ?, ?);
+                """,
+                (
+                    student_id,
+                    int(rec["course_id"]),
+                    float(rec["match_score"]),
+                    str(rec["explanation"]),
+                ),
+            )
+
+        top_title = recs[0].get("title", "Courses")
+        cursor.execute(
+            """
+            INSERT INTO learning_history (student_id, course_id, action_type, details, status, progress_pct)
+            VALUES (?, ?, 'AI Recommendations Generated', ?, 'Completed', 100);
+            """,
+            (
+                student_id,
+                int(recs[0]["course_id"]),
+                f"Generated {len(recs)} personalized course matches (Top match: {top_title})",
+            ),
+        )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def get_saved_recommendations(student_id: int) -> List[Dict[str, Any]]:
+    """Fetch previously stored recommendations joined with course metadata."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT r.rec_id, r.match_score, r.explanation, r.created_at, c.*
+            FROM recommendations r
+            JOIN courses c ON r.course_id = c.course_id
+            WHERE r.student_id = ?
+            ORDER BY r.match_score DESC;
+            """,
+            (student_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def add_favorite(student_id: int, course_id: int) -> bool:
+    """Bookmark a course into the student's favorites table."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR IGNORE INTO favorites (student_id, course_id) VALUES (?, ?);",
+            (student_id, course_id),
+        )
+        inserted = cursor.rowcount > 0
+        if inserted:
+            course = cursor.execute(
+                "SELECT title FROM courses WHERE course_id = ?;", (course_id,)
+            ).fetchone()
+            title = course["title"] if course else f"Course #{course_id}"
+            cursor.execute(
+                """
+                INSERT INTO learning_history (student_id, course_id, action_type, details, status, progress_pct)
+                VALUES (?, ?, 'Course Bookmarked', ?, 'Saved', 0);
+                """,
+                (student_id, course_id, f"Added '{title}' to Favorites"),
+            )
+        conn.commit()
+        return inserted
+    except sqlite3.Error:
+        conn.rollback()
+        return False
+    finally:
+        conn.close()
+
+
+def remove_favorite(student_id: int, course_id: int) -> None:
+    """Remove a bookmarked course from favorites."""
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM favorites WHERE student_id = ? AND course_id = ?;",
+            (student_id, course_id),
+        )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def get_favorites(student_id: int) -> List[Dict[str, Any]]:
+    """Retrieve all favorite courses for a student."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT f.fav_id, f.saved_at, c.*
+            FROM favorites f
+            JOIN courses c ON f.course_id = c.course_id
+            WHERE f.student_id = ?
+            ORDER BY f.saved_at DESC;
+            """,
+            (student_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def log_course_progress(
+    student_id: int,
+    course_id: int,
+    course_title: str,
+    status: str,
+    progress_pct: int,
+) -> None:
+    """Log or update a student's learning progress on a specific course."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        existing = cursor.execute(
+            """
+            SELECT history_id FROM learning_history
+            WHERE student_id = ? AND course_id = ? AND action_type = 'Course Enrollment';
+            """,
+            (student_id, course_id),
+        ).fetchone()
+
+        if existing:
+            cursor.execute(
+                """
+                UPDATE learning_history
+                SET status = ?,
+                    progress_pct = ?,
+                    details = ?,
+                    timestamp = CURRENT_TIMESTAMP
+                WHERE history_id = ?;
+                """,
+                (
+                    status,
+                    int(progress_pct),
+                    f"Learning progress for '{course_title}': {status} ({progress_pct}%)",
+                    existing["history_id"],
+                ),
+            )
+        else:
+            cursor.execute(
+                """
+                INSERT INTO learning_history (student_id, course_id, action_type, details, status, progress_pct)
+                VALUES (?, ?, 'Course Enrollment', ?, ?, ?);
+                """,
+                (
+                    student_id,
+                    course_id,
+                    f"Started '{course_title}' ({status} - {progress_pct}%)",
+                    status,
+                    int(progress_pct),
+                ),
+            )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+    finally:
+        conn.close()
+
+
+def get_learning_history(student_id: int) -> List[Dict[str, Any]]:
+    """Retrieve chronological learning history for a student."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT h.*, c.title AS course_title, c.category, c.difficulty, c.duration_hours
+            FROM learning_history h
+            LEFT JOIN courses c ON h.course_id = c.course_id
+            WHERE h.student_id = ?
+            ORDER BY h.timestamp DESC, h.history_id DESC;
+            """,
+            (student_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
